@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -55,6 +56,16 @@ public class PaymentWaitingPanelTransitionCtrl : MonoBehaviour
     /// </summary>
     public void OnClickGoToPayment()
     {
+        if (_fadeAnimationCtrl.IsFading) return;
+
+        // 이미 결제한 손님에게 다시 결제를 요청하지 않는다
+        if (GameManager.Instance.IsPaid)
+        {
+            KioskTrace.Write("PAY", "이미 결제 완료 상태 - 재결제 요청 차단, 촬영 안내로 이동");
+            StartCoroutine(MoveToGuideRoutine());
+            return;
+        }
+
         if (!_isAdmin)
         {
             _paymentHttpTester.OnClickStartPayment();
@@ -63,17 +74,27 @@ public class PaymentWaitingPanelTransitionCtrl : MonoBehaviour
         {
             // 여기서 결제가 완료되면 콜백 받아서 아래 코드 실행시킬거임 (1209)
             // Payment → Guide(촬영 안내) 화면 전환
-            _fadeAnimationCtrl.SetState(FadeState.PaymentToGuide);
-            _fadeAnimationCtrl.StartFade();
+            KioskTrace.Write("PAY", "관리자 모드 - 결제 없이 진행");
+            GameManager.Instance.MarkPaid("ADMIN");
+            StartCoroutine(MoveToGuideRoutine());
         }
 
     }
     public void PaymentHttpTesterStart()
     {
         // Payment → Guide(촬영 안내) 화면 전환
-        _fadeAnimationCtrl.SetState(FadeState.PaymentToGuide);
-        _fadeAnimationCtrl.StartFade();
+        StartCoroutine(MoveToGuideRoutine());
     }
+
+    /// <summary>
+    /// 다른 전환이 진행 중이어도 결제 완료 전환은 버리지 않고 끝난 뒤 실행한다
+    /// </summary>
+    private IEnumerator MoveToGuideRoutine()
+    {
+        while (_fadeAnimationCtrl.IsFading) yield return null;
+        _fadeAnimationCtrl.TryStartFade(FadeState.PaymentToGuide);
+    }
+
     /// <summary>
     /// 외부 호출용 콜백 (Fade End에서 실행될 예정)
     /// </summary>

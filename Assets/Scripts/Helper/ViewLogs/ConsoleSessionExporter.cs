@@ -62,6 +62,7 @@ public class ConsoleSessionExporter : MonoBehaviour
     }
 
     // 현재 세션 동안 수집된 로그 목록
+    private const int MaxRows = 10000;
     private readonly List<LogRow> _rows = new List<LogRow>(2048);
     private bool _subscribed;
 
@@ -135,6 +136,9 @@ public class ConsoleSessionExporter : MonoBehaviour
             }
             // 새 로그 추가
             _rows.Add(row);
+
+            // 장기간 켜 두는 키오스크라서 메모리가 계속 늘지 않게 오래된 로그부터 버림
+            if (_rows.Count > MaxRows) _rows.RemoveRange(0, MaxRows / 5);
         }
     }
 

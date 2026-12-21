@@ -50,6 +50,26 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     [Header("Reset Controller")]
     [SerializeField] private FilmingPanelCtrl _filmingPanelCtrl;  // 촬영 패널 리셋용
 
+    /// <summary>
+    /// 카드 승인 응답 대기 중이거나 이미 결제된 상태면 화면을 벗어나지 못하게 막는다
+    /// (승인만 되고 촬영을 못 하거나, 결제 화면이 다시 뜨는 문제 방지)
+    /// </summary>
+    private static bool IsLeaveBlocked(string buttonName)
+    {
+        if (!PaymentHttpTester.IsCardRequesting && !GameManager.Instance.IsPaid) return false;
+
+        KioskTrace.Write("NAV", $"{buttonName} 무시 (승인대기={PaymentHttpTester.IsCardRequesting}, 결제완료={GameManager.Instance.IsPaid})");
+        return true;
+    }
+
+    /// <summary>
+    /// 촬영 화면 홈 버튼 표시 여부 (결제 후 촬영 중에는 숨김)
+    /// </summary>
+    public void SetFilmingHomeVisible(bool visible)
+    {
+        if (_filHomeButton != null) _filHomeButton.gameObject.SetActive(visible);
+    }
+
     void Awake()
     {
         // [Mode]
@@ -99,8 +119,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickMod()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromMode);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromMode)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     /// <summary>
@@ -108,8 +127,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickMod()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromMode);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromMode)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     public void ObjectsActiveCtrlMod()
@@ -130,8 +148,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickSel()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromSelect);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromSelect)) return;
         GameManager.Instance.SetState(KioskState.Ready);
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
@@ -140,8 +157,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickSel()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromSelect);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromSelect)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     public void ObjectsActiveCtrlSel()
@@ -162,8 +178,8 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickFil()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromSelect);
-        _fadeAnimationCtrl.StartFade();
+        if (IsLeaveBlocked("촬영 홈")) return;
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromSelect)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     /// <summary>
@@ -171,8 +187,8 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickFil()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromFilming);
-        _fadeAnimationCtrl.StartFade();
+        if (IsLeaveBlocked("촬영 뒤로가기")) return;
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromFilming)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     public void ObjectsActiveCtrlFil()
@@ -193,8 +209,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickQUan()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromQuantity);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromQuantity)) return;
         GameManager.Instance.SetState(KioskState.Ready);
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
@@ -203,8 +218,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickQUan()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromQuantity);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromQuantity)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     public void ObjectsActiveCtrlQua()
@@ -226,8 +240,8 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickPay()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromPayment);
-        _fadeAnimationCtrl.StartFade();
+        if (IsLeaveBlocked("결제 홈")) return;
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromPayment)) return;
         GameManager.Instance.SetState(KioskState.Ready);
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
@@ -236,8 +250,8 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickQPay()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromPayment);
-        _fadeAnimationCtrl.StartFade();
+        if (IsLeaveBlocked("결제 뒤로가기")) return;
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromPayment)) return;
     }
     public void ObjectsActiveCtrlPay()
     {
@@ -259,8 +273,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnHomeButtonClickChr()
     {
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromChromaKey);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromChromaKey)) return;
         GameManager.Instance.SetState(KioskState.Ready);
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
@@ -269,8 +282,7 @@ public class HomAndBackButtonCtrl : MonoBehaviour
     /// </summary>
     private void OnBackButtonClickQChr()
     {
-        _fadeAnimationCtrl.SetState(FadeState.BackFromChromaKey);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.BackFromChromaKey)) return;
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
     public void ObjectsActiveCtrlChr()

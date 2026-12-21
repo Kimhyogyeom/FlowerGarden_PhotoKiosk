@@ -153,8 +153,7 @@ public class PrintButtonHandler : MonoBehaviour
         }
 
         // Sticker → Print(출력) 화면 전환
-        _fadeAnimationCtrl.SetState(FadeState.StickerToPrint);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.StickerToPrint)) return;
     }
 
     /// <summary>

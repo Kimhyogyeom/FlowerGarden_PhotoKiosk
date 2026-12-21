@@ -44,8 +44,7 @@ public class FilmingToSelectCtrl : MonoBehaviour
         // Sound
 
         // Mode 화면에서 홈으로 돌아가는 상태로 설정
-        _fadeAnimationCtrl.SetState(FadeState.HomeFromMode);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.HomeFromMode)) return;
     }
 
     /// <summary>

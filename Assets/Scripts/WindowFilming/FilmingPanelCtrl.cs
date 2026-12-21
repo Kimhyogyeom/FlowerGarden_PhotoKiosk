@@ -143,8 +143,7 @@ public class FilmingPanelCtrl : MonoBehaviour
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
 
         // 페이드 상태 설정 및 애니메이션 실행
-        _fadeAnimationCtrl.SetState(FadeState.SelectToFilming);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.SelectToFilming)) return;
     }
 
     /// <summary>
@@ -166,9 +165,17 @@ public class FilmingPanelCtrl : MonoBehaviour
     /// </summary>
     public void OnPhotoButtonClicked()
     {
+        // 이미 결제한 손님을 결제 화면으로 다시 보내지 않는다
+        if (GameManager.Instance.IsPaid)
+        {
+            bool isShotStarted = _stepCountdownUI.IsRunning || _nextButton.activeSelf;
+            KioskTrace.Write("NAV", $"결제 완료 상태에서 촬영 버튼 입력 (촬영 시작됨={isShotStarted})");
+            if (!isShotStarted) _fadeAnimationCtrl.TryStartFade(FadeState.PaymentToGuide);
+            return;
+        }
+
         // Filming → Payment 전환 (결제 후 촬영 시작)
-        _fadeAnimationCtrl.SetState(FadeState.FilmingToPayment);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.FilmingToPayment)) return;
         _photoButton.gameObject.SetActive(false);
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }
@@ -205,6 +212,9 @@ public class FilmingPanelCtrl : MonoBehaviour
             cb.highlightedColor = _activeColor;
             cb.pressedColor = _activeColor;
             _photoButton.colors = cb;
+
+            // 색상만 투명해지면 여전히 눌려서 결제 화면이 다시 뜨므로 오브젝트를 끈다
+            _photoButton.gameObject.SetActive(false);
 
             // 촬영 시퀀스 시작 요청
             if (_stepCountdownUI != null)
@@ -267,7 +277,8 @@ public class FilmingPanelCtrl : MonoBehaviour
     /// </summary>
     public void ResetFilming()
     {
-        // print("ResetFilmingPanelCtrl");
+        // 이전 손님의 촬영 카운트다운이 다음 손님 화면에서 계속 도는 것 방지
+        if (_stepCountdownUI != null) _stepCountdownUI.ResetSequence(false);
 
         // 패널 상태 복구
         // 셀렉 -> Quantity 간 걸 다시 셀렉으로 복구할필요는 없음 Reset되면 Ready로 감

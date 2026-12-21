@@ -65,6 +65,9 @@ public class StepCountdownUI : MonoBehaviour
     private Coroutine _routine;
     private bool _isRunning;
 
+    /// <summary>촬영 시퀀스 진행 여부</summary>
+    public bool IsRunning => _isRunning;
+
     [Space(10)]
     [Header("Timing")]
     [SerializeField] private float _delayAfterShot = 2f;
@@ -486,11 +489,18 @@ public class StepCountdownUI : MonoBehaviour
             // Debug.Log($"[Capture] 업스케일 완료: {iw}x{ih} → {upW}x{upH} (x{_upscaleMultiplier})");
         }
 
-        string folderPath = Application.persistentDataPath;
-        Directory.CreateDirectory(folderPath);
-        string filename = $"photo_raw_{stepIndex + 1}_{DateTime.Now:yyyyMMdd_HHmmss}.png";
-        string savePath = Path.Combine(folderPath, filename);
-        File.WriteAllBytes(savePath, finalTex.EncodeToPNG());
+        // 인쇄는 메모리의 스프라이트를 쓰므로, 디스크 저장 실패로 촬영이 멈추지 않게 한다
+        try
+        {
+            string folderPath = Application.persistentDataPath;
+            Directory.CreateDirectory(folderPath);
+            string filename = $"photo_raw_{stepIndex + 1}_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+            File.WriteAllBytes(Path.Combine(folderPath, filename), finalTex.EncodeToPNG());
+        }
+        catch (Exception e)
+        {
+            Debug.LogError($"[Capture] 원본 저장 실패 (촬영은 계속): {e.Message}");
+        }
         // Debug.Log($"[찰칵] 저장 완료: {savePath} ({finalTex.width}x{finalTex.height} from {ix},{iy})");
 
         // === 내부 배열에 항상 저장 ===
@@ -530,8 +540,8 @@ public class StepCountdownUI : MonoBehaviour
         else
         {
             Debug.LogWarning($"[Capture] stepIndex {stepIndex} out of range for _capturedSprites");
-            // 이 경우 tex를 더 이상 쓸 곳이 없으니 정리
-            Destroy(tex);
+            // 이 경우 텍스처를 더 이상 쓸 곳이 없으니 정리
+            Destroy(finalTex);
         }
 
         // 숨겨놨던 UI 복원

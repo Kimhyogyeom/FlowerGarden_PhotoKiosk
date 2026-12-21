@@ -14,6 +14,11 @@ public class FilmingEndCtrl : MonoBehaviour
     [SerializeField] private TextMeshProUGUI _statusText;
     // 필요 시 상태 메시지를 표시할 수 있는 텍스트 (현재는 사용 X)
 
+    [Tooltip("촬영 완료 후 '다음'을 누르지 않으면 자동으로 넘어가는 시간(초)")]
+    [SerializeField, Min(1f)] private float _autoNextSeconds = 60f;
+
+    private Coroutine _autoNextRoutine;
+
     private Coroutine _routine;
     // 진행 중인 코루틴 보관용
 
@@ -94,11 +99,35 @@ public class FilmingEndCtrl : MonoBehaviour
         // _outPutObj.SetActive(true);
         _nextObj.SetActive(true);
 
+        if (_autoNextRoutine != null) StopCoroutine(_autoNextRoutine);
+        _autoNextRoutine = StartCoroutine(AutoNextRoutine());
+
         // 배경 정리/전환 등 추가 연출이 필요하다면 이 아래에서 처리
 
         _isRunning = false;
         _routine = null;
 
         yield return null;
+    }
+
+    /// <summary>
+    /// 손님이 자리를 떠도 촬영 완료 화면에 멈춰 있지 않도록 자동 진행
+    /// </summary>
+    private IEnumerator AutoNextRoutine()
+    {
+        float elapsed = 0f;
+        while (elapsed < _autoNextSeconds)
+        {
+            yield return null;
+            if (!_nextObj.activeInHierarchy)
+            {
+                _autoNextRoutine = null;
+                yield break;
+            }
+            elapsed += Time.deltaTime;
+        }
+
+        _autoNextRoutine = null;
+        if (_nextObj.TryGetComponent(out Button nextButton)) nextButton.onClick.Invoke();
     }
 }

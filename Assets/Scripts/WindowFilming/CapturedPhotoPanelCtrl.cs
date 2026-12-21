@@ -365,8 +365,7 @@ public class CapturedPhotoPanelCtrl : MonoBehaviour
     public void OpenNextPanelAndApplyPhotos()
     {
         // Filming Start → Captured Photo(포토 선택) 화면 전환
-        _fadeAnimationCtrl.SetState(FadeState.FilmingStartToPhotoSelect);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.FilmingStartToPhotoSelect)) return;
     }
 
     /// <summary>
@@ -375,9 +374,6 @@ public class CapturedPhotoPanelCtrl : MonoBehaviour
     public void FadeEndCallBack()
     {
         GameManager.Instance.SetState(KioskState.CutWindow);
-
-        // 포토 셀렉트(미리보기) 화면 TTS 재생
-        SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._windowPhotoSelectSound);
 
         // 타이머 시작 (GameManager 설정값 사용)
         if (_countdownTimer != null)
@@ -897,10 +893,25 @@ public class CapturedPhotoPanelCtrl : MonoBehaviour
         if (_currentSelectedCount < _maxSelection)
         {
             Debug.LogWarning($"[CapturedPhotoPanelCtrl] 제한 시간 초과 - 선택된 사진: {_currentSelectedCount}/{_maxSelection}");
+            FillEmptySlots();
         }
 
         // 4장 선택 여부와 상관없이 스티커 패널로 전환
         MoveToStickerPanel();
+    }
+
+    /// <summary>
+    /// 빈 칸이 인쇄되지 않도록 선택하지 않은 사진을 앞에서부터 채운다
+    /// </summary>
+    private void FillEmptySlots()
+    {
+        if (_isSelected == null) return;
+
+        for (int i = 0; i < _isSelected.Length && _currentSelectedCount < _maxSelection; i++)
+        {
+            if (!_isSelected[i] && _stepCountdownUI.GetCapturedSprite(i) != null)
+                OnPhotoButtonClicked(i);
+        }
     }
 
     /// <summary>
@@ -939,8 +950,7 @@ public class CapturedPhotoPanelCtrl : MonoBehaviour
         // 페이드 애니메이션 시작
         if (_fadeAnimationCtrl != null)
         {
-            _fadeAnimationCtrl.SetState(FadeState.PhotoSelectToSticker);
-            _fadeAnimationCtrl.StartFade();
+            if (!_fadeAnimationCtrl.TryStartFade(FadeState.PhotoSelectToSticker)) return;
         }
         else
         {

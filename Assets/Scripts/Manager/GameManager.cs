@@ -65,6 +65,25 @@ public class GameManager : MonoBehaviour
     public KioskMode CurrentMode => _currentMode;
 
     /// <summary>
+    /// 현재 손님의 결제 완료 여부 (승인 시 true, Ready 화면으로 돌아가면 false)
+    /// </summary>
+    public bool IsPaid { get; private set; }
+
+    /// <summary>
+    /// 현재 손님의 결제 ID (인쇄 실패 안내/로그 대조용)
+    /// </summary>
+    public string PaidId { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// 결제 승인 직후 호출
+    /// </summary>
+    public void MarkPaid(string paymentId)
+    {
+        IsPaid = true;
+        PaidId = paymentId;
+    }
+
+    /// <summary>
     /// 모드 변경 시 호출되는 이벤트
     /// </summary>
     public static event System.Action<KioskMode> OnModeChanged;
@@ -114,6 +133,11 @@ public class GameManager : MonoBehaviour
     public void SetState(KioskState newState)
     {
         _currentState = newState;
+        if (newState == KioskState.Ready)
+        {
+            IsPaid = false;
+            PaidId = string.Empty;
+        }
         // Debug.Log($"[KIOSK] State -> {newState}");
 
         if (newState == KioskState.Ready)

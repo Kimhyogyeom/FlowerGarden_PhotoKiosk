@@ -361,6 +361,33 @@ public class PrintController : MonoBehaviour
 
     // ===== 외부 API =====
 
+    private bool _isLastPrintSucceeded;
+
+    /// <summary>
+    /// 인쇄 결과에 맞는 화면 표시
+    /// - 관리자 테스트 인쇄(Printing 상태 아님)에서 부르면 자동 초기화 타이머가 돌아
+    ///   이용 중인 손님이 처음 화면으로 튕기므로 무시한다
+    /// </summary>
+    private void ShowPrintResult()
+    {
+        if (_outputSuccessCtrl == null || !GameManager.Instance.Is(KioskState.Printing)) return;
+
+        if (_isLastPrintSucceeded) _outputSuccessCtrl.OutputSuccessObjChange();
+        else _outputSuccessCtrl.OutputFailObjChange();
+    }
+
+    /// <summary>
+    /// 인쇄 단계까지 못 간 경우의 마무리. 완료 화면으로 넘겨야 자동 초기화 타이머가 돌아
+    /// "인쇄 중" 화면에 영구히 멈추지 않는다
+    /// </summary>
+    private void FinishWithoutPrint(string reason, Action onDone)
+    {
+        _isLastPrintSucceeded = false;
+        KioskTrace.Write("PRINT", $"인쇄 실패: {reason} id={GameManager.Instance.PaidId}");
+        onDone?.Invoke();
+        ShowPrintResult();
+    }
+
     public void PrintRawImage(Image image, Action onDone, params GameObject[] toHideTemporarily)
     {
         if (!image) { Debug.LogError("[Print] Image is null"); WritePrintLog("ERROR", "PrintRawImage: Image is null"); onDone?.Invoke(); return; }
@@ -376,6 +403,8 @@ public class PrintController : MonoBehaviour
     public void PrintUIArea(RectTransform target, Action onDone, params GameObject[] toHideTemporarily)
     {
         if (!target) { Debug.LogError("[Print] target RectTransform is null"); WritePrintLog("ERROR", "PrintUIArea: target RectTransform is null"); onDone?.Invoke(); return; }
+        // 이전 손님의 완료/실패 화면이 남아 있지 않게 "출력 중" 상태로 되돌림
+        if (_outputSuccessCtrl) _outputSuccessCtrl.ObjectChangeReset();
         StartCoroutine(CaptureAndPrintRoutine(target, onDone, toHideTemporarily));
     }
 
@@ -499,7 +528,7 @@ public class PrintController : MonoBehaviour
             {
                 Debug.LogError("[Print] Canvas를 찾을 수 없습니다.");
                 ToggleObjects(toHide, true);
-                onDone?.Invoke();
+                FinishWithoutPrint("Canvas 없음", onDone);
                 yield break;
             }
 
@@ -606,7 +635,7 @@ public class PrintController : MonoBehaviour
         {
             Debug.LogError("[Print] Capture failed (null texture)");
             WritePrintLog("ERROR", "Capture failed (null texture) - 캡처 실패로 인쇄 건너뜀");
-            onDone?.Invoke();
+            FinishWithoutPrint("캡처 실패", onDone);
             yield break;
         }
 
@@ -757,7 +786,16 @@ public class PrintController : MonoBehaviour
 
             string qrFilename = $"photo_qr_{timestamp}.png";
             qrSavePath = Path.Combine(folderPath, qrFilename);
-            File.WriteAllBytes(qrSavePath, qrTex.EncodeToPNG());
+            try
+            {
+                File.WriteAllBytes(qrSavePath, qrTex.EncodeToPNG());
+            }
+            catch (Exception e)
+            {
+                // QR 저장에 실패해도 인쇄는 계속 진행
+                WritePrintLog("ERROR", $"QR용 파일 저장 실패: {e.Message}");
+                qrSavePath = null;
+            }
             Destroy(qrTex);
             Debug.Log($"[Print] QR용 저장 완료: {qrSavePath}");
         }
@@ -795,7 +833,7 @@ public class PrintController : MonoBehaviour
             Debug.LogError($"[Print] 파일 저장 실패: {e.Message}");
             WritePrintLog("ERROR", $"파일 저장 실패: {savePath} / {e.Message}");
             Destroy(tex);
-            onDone?.Invoke();
+            FinishWithoutPrint("인쇄용 파일 저장 실패", onDone);
             yield break;
         }
         WritePrintLog("INFO", $"인쇄 시작 - 파일 저장 완료: {savePath} ({tex.width}x{tex.height})");
@@ -809,6 +847,7 @@ public class PrintController : MonoBehaviour
 
         // 4) 인쇄
         StartProgressUI();
+        _isLastPrintSucceeded = false;
 
         if (_usePrinterBridge)
         {
@@ -833,7 +872,9 @@ public class PrintController : MonoBehaviour
         StopProgressUI();
 
         // 용지 카운터 감소
-        if (PaperCounterManager.Instance != null)
+        // 실패했는데 용지를 차감하면 잔량이 실제와 어긋남
+        KioskTrace.Write("PRINT", $"{(_isLastPrintSucceeded ? "인쇄 완료" : "인쇄 실패 - print_error_log.txt 확인")} id={GameManager.Instance.PaidId}");
+        if (_isLastPrintSucceeded && PaperCounterManager.Instance != null)
         {
             PaperCounterManager.Instance.OnPrintCompleted();
         }
@@ -1397,12 +1438,13 @@ public class PrintController : MonoBehaviour
                 else
                 {
                     WritePrintLog("OK", $"Bridge 인쇄 정상 완료 (copies: {totalCopies}, 시도 {attempt}/{maxAttempts}). 이미지: {imagePath}");
+                    _isLastPrintSucceeded = true;
                     break; // 성공 → 루프 탈출
                 }
             }
         }
 
-        if (_outputSuccessCtrl) _outputSuccessCtrl.OutputSuccessObjChange();
+        ShowPrintResult();
 #else
         yield return StartCoroutine(PrintAndNotifyLegacy(imagePath));
 #endif
@@ -1467,11 +1509,13 @@ public class PrintController : MonoBehaviour
         {
             Debug.LogWarning("[Print] No print process started");
             WritePrintLog("ERROR", $"Legacy 인쇄 프로세스 시작 완전 실패. 이미지: {imagePath}");
+            ShowPrintResult();
             yield break;
         }
         else
         {
             WritePrintLog("OK", $"Legacy 인쇄 프로세스 시작 완료. 이미지: {imagePath}");
+            _isLastPrintSucceeded = true;
         }
 
         if (needAutoConfirm)
@@ -1491,7 +1535,7 @@ public class PrintController : MonoBehaviour
         TickProgressUITo(1f);
 
         // Debug.Log("출력 완료! (Legacy)");
-        if (_outputSuccessCtrl) _outputSuccessCtrl.OutputSuccessObjChange();
+        ShowPrintResult();
 #else
         // Debug.Log("[Print] Non-Windows: saved only");
         yield return null;
@@ -1926,6 +1970,7 @@ public class PrintController : MonoBehaviour
             StartCoroutine(UploadAndShowQrRoutine(savePath));
         }
 
+        _isLastPrintSucceeded = false;
         StartProgressUI();
 
         if (_usePrinterBridge)

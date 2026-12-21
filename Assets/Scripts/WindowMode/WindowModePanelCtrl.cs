@@ -79,8 +79,7 @@ public class WindowModePanelCtrl : MonoBehaviour
     /// </summary>
     private void OnClickFadeStart()
     {
-        _fadeAnimationCtrl.SetState(FadeState.ModeToSelect);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.ModeToSelect)) return;
     }
 
     public void FadeFinishEvent()

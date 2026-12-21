@@ -101,13 +101,13 @@ public class WebcamPreview : MonoBehaviour
             // 보여야 하는데 안 보임 → 페이드인
             if (shouldBeVisible && !_isVisible)
             {
-                StartCoroutine(FadeIn());
+                RestartFade(FadeIn());
                 _isVisible = true;
             }
             // 숨겨야 하는데 보임 → 페이드아웃
             else if (!shouldBeVisible && _isVisible)
             {
-                StartCoroutine(FadeOut());
+                RestartFade(FadeOut());
                 _isVisible = false;
             }
         }
@@ -133,6 +133,16 @@ public class WebcamPreview : MonoBehaviour
     /// 장시간 방치 후 웹캠 연결 끊김 체크 및 자동 재시작
     /// </summary>
     private float _lastHealthCheckTime = 0f;
+
+    private Coroutine _fadeRoutine;
+
+    // FadeIn/FadeOut 이 겹치면 카메라 화면이 투명한 채로 남을 수 있어 하나만 실행
+    private void RestartFade(IEnumerator routine)
+    {
+        if (_fadeRoutine != null) StopCoroutine(_fadeRoutine);
+        _fadeRoutine = StartCoroutine(routine);
+    }
+
     private const float HEALTH_CHECK_INTERVAL = 5f; // 5초마다 체크
 
     private void CheckWebcamHealth()
@@ -142,6 +152,13 @@ public class WebcamPreview : MonoBehaviour
         _lastHealthCheckTime = Time.time;
 
         // 웹캠이 초기화되어 있고 재생 중이어야 함
+        // USB 순간 분리 등으로 초기화에 실패한 뒤에도 계속 재연결을 시도
+        if (_preInitializeOnStart && !_isWebcamInitialized)
+        {
+            if (WebCamTexture.devices.Length > 0) InitAndStartWebcam();
+            return;
+        }
+
         if (!_isWebcamInitialized || _tex == null) return;
 
         // 웹캠이 멈췄거나 연결이 끊어진 경우
@@ -343,7 +360,7 @@ public class WebcamPreview : MonoBehaviour
         {
             string logPath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), "print_log.txt");
             string logContent = $"[{System.DateTime.Now:yyyy-MM-dd HH:mm:ss}] 웹캠 요청: {requestedWidth}x{requestedHeight}, 실제: {actualWidth}x{actualHeight}\n";
-            System.IO.File.WriteAllText(logPath, logContent);
+            System.IO.File.AppendAllText(logPath, logContent);
         }
         catch { }
 

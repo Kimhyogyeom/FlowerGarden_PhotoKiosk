@@ -154,7 +154,8 @@ public class PaperCounterManager : MonoBehaviour
             try
             {
                 string json = File.ReadAllText(_filePath);
-                _data = JsonUtility.FromJson<PaperCounterData>(json);
+                // 정전 등으로 파일이 비면 null 이 반환됨
+                _data = JsonUtility.FromJson<PaperCounterData>(json) ?? new PaperCounterData();
                 Debug.Log($"[PaperCounter] 저장된 데이터 로드: {_data.currentCount}장");
             }
             catch (Exception e)

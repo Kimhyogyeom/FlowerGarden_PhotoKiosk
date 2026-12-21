@@ -54,6 +54,8 @@ public class GuidePanelCtrl : MonoBehaviour
         // 결제 패널 비활성화
         if (_paymentPanel != null)
             _paymentPanel.SetActive(false);
+        if (_cameraWindowPanel != null)
+            _cameraWindowPanel.SetActive(false);
 
         // 안내 패널 활성화
         if (_guidePanel != null)
@@ -75,8 +77,7 @@ public class GuidePanelCtrl : MonoBehaviour
     private void OnClickNext()
     {
         // Guide → Filming Start 전환
-        _fadeAnimationCtrl.SetState(FadeState.GuideToFilmingStart);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.GuideToFilmingStart)) return;
 
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
     }

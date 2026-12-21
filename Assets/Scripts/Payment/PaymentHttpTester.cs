@@ -3,7 +3,6 @@ using System.IO;
 using System.Text;
 using System.Collections;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -52,16 +51,28 @@ public class PaymentHttpTester : MonoBehaviour
     [Tooltip("재시도 간격 (초)")]
     [SerializeField] private float _retryInterval = 2f;
 
-    private bool _isRequesting = false;
+    [Header("타임아웃 (초)")]
+    [Tooltip("카드 단말 응답 최대 대기 시간. 손님이 카드를 넣는 시간보다 충분히 길어야 함")]
+    [SerializeField, Min(30)] private int _k1TimeoutSeconds = 180;
+
+    [Tooltip("백엔드 응답 최대 대기 시간")]
+    [SerializeField, Min(1)] private int _backendTimeoutSeconds = 15;
+
+    [Tooltip("미전송 결제 재전송 주기")]
+    [SerializeField, Min(30f)] private float _resendIntervalSeconds = 600f;
+
+    /// <summary>카드 승인 응답을 기다리는 중인지 (백엔드 전송은 포함하지 않음)</summary>
+    public static bool IsCardRequesting { get; private set; }
+
+    // 전송 중인 결제 ID (주기적 재전송과 겹쳐 두 번 보내는 것 방지)
+    private readonly HashSet<string> _sendingIds = new HashSet<string>();
+
     private long _msgNoCounter = 1;
 
     // 결과 텍스트 자동 초기화용 코루틴 핸들
     private Coroutine _clearStatusCoroutine;
 
     [SerializeField] private float _messageTextTimer = 5f;
-
-    // 현재 결제 건의 고유 ID (로컬 백업에서 찾기 위해)
-    private string _currentPaymentId = null;
 
     // 로컬 백업 파일 경로
     private string BackupFolderPath => Path.Combine(Application.dataPath, "..", "PaymentBackup");
@@ -88,13 +99,19 @@ public class PaymentHttpTester : MonoBehaviour
         ClearStatusTextImmediate();
 
         // 앱 시작 시 미전송 결제 데이터 재전송 시도
-        StartCoroutine(RetryFailedPaymentsCoroutine());
+        StartCoroutine(ResendLoopCoroutine());
     }
 
     private void OnDisable()
     {
         // 패널 비활성화될 때도 텍스트는 항상 비워두기
         ClearStatusTextImmediate();
+
+        if (IsCardRequesting)
+        {
+            KioskTrace.Write("PAY", "승인 응답 대기 중 프로그램 종료/재시작 - 실제 승인 여부 확인 필요");
+            IsCardRequesting = false;
+        }
     }
 
     /// <summary>
@@ -104,7 +121,7 @@ public class PaymentHttpTester : MonoBehaviour
     {
         // Debug.Log("[PAY-HTTP] >>> OnClickStartPayment() 호출됨");
 
-        if (_isRequesting)
+        if (IsCardRequesting)
         {
             // Debug.Log("[PAY-HTTP] 이미 요청 중입니다.");
             return;
@@ -140,8 +157,14 @@ public class PaymentHttpTester : MonoBehaviour
 
     private IEnumerator SendPaymentRequestToK1Coroutine()
     {
-        _isRequesting = true;
+        IsCardRequesting = true;
         SetStatus("카드 결제 요청 중... (K1)");
+
+        // 결제 1건을 로그에서 끝까지 추적하기 위한 ID
+        string paymentId = DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + UnityEngine.Random.Range(1000, 9999);
+        int amount = _amount;
+        string approvedResponse = null;
+        KioskTrace.Write("PAY", $"요청 id={paymentId} 금액={amount} TID={_tid} MSGNO={_msgNoCounter:D12}");
 
         // 1) 요청 JSON 구성
         string requestJson = BuildRequestJson();
@@ -167,7 +190,7 @@ public class PaymentHttpTester : MonoBehaviour
                 Debug.LogWarning("[PAY-HTTP] ⚠ K1 HTTPS 인증서 검증을 무시하고 요청합니다. (테스트 전용)");
             }
 
-            // Debug.Log("[PAY-HTTP] K1 HTTP POST 보내는 중... " + _k1Url);
+            request.timeout = _k1TimeoutSeconds;
 
             yield return request.SendWebRequest();
 
@@ -178,15 +201,20 @@ public class PaymentHttpTester : MonoBehaviour
 #endif
             {
                 Debug.LogError($"[PAY-HTTP] K1 요청 실패: {request.error}");
-                Debug.LogError("[PAY-HTTP] K1 Response(에러) = " + request.downloadHandler.text);
 
-                // ☆ 1) 네트워크/연결 문제
+                // ☆ 1) 연결 자체가 안 됐으면 재시도해도 안전하지만,
+                //      그 외(응답 시간 초과 등)는 이미 승인됐을 수 있어 재시도를 권하지 않는다
+                bool isNotSent = request.result == UnityWebRequest.Result.ConnectionError &&
+                                 (request.error ?? "").IndexOf("cannot connect", StringComparison.OrdinalIgnoreCase) >= 0;
+                KioskTrace.Write("PAY", $"{(isNotSent ? "단말 연결 실패" : "승인 여부 불명")} id={paymentId} http={request.responseCode} error={request.error}");
                 ShowResultMessageTemporary(
-                    "카드 승인 서버 연결에 실패했습니다.\n네트워크 상태를 확인 후 다시 시도해주세요.",
-                    _messageTextTimer
+                    isNotSent
+                        ? "카드 단말기에 연결하지 못했습니다.\n잠시 후 다시 시도해주세요."
+                        : "결제 결과를 확인하지 못했습니다.\n다시 결제하지 마시고 직원에게 문의해주세요.",
+                    isNotSent ? _messageTextTimer : _messageTextTimer * 4f
                 );
 
-                _isRequesting = false;
+                IsCardRequesting = false;
                 yield break;
             }
 
@@ -213,42 +241,61 @@ public class PaymentHttpTester : MonoBehaviour
                 string msg = $"카드 승인 중 오류가 발생했습니다.\n" +
                              $"[코드 {errorCheckCode}] {errorCheckMessage}";
                 ShowResultMessageTemporary(msg, _messageTextTimer);
+                KioskTrace.Write("PAY", $"단말 오류 id={paymentId} code={errorCheckCode} msg={errorCheckMessage}");
 
-                _isRequesting = false;
+                IsCardRequesting = false;
                 yield break;
             }
 
-            // ☆ 3) 카드사 측 승인 실패 (REPLY != 0000)
-            if (!string.IsNullOrEmpty(replyCode) && replyCode != "0000")
+            // ☆ 3) 응답은 왔지만 결과 코드가 없음 → 승인으로 단정하지 않는다
+            if (string.IsNullOrEmpty(replyCode))
+            {
+                Debug.LogError("[PAY-HTTP] K1 응답에 REPLY 코드가 없습니다.");
+                KioskTrace.Write("PAY", $"승인 여부 불명(REPLY 없음) id={paymentId} 응답길이={k1Response?.Length ?? 0}");
+                ShowResultMessageTemporary("결제 결과를 확인하지 못했습니다.\n다시 결제하지 마시고 직원에게 문의해주세요.", _messageTextTimer * 4f);
+
+                IsCardRequesting = false;
+                yield break;
+            }
+
+            // ☆ 4) 카드사 측 승인 실패 (REPLY != 0000)
+            if (replyCode != "0000")
             {
                 string msg = $"결제가 승인되지 않았습니다.\n응답 코드: {replyCode}";
                 ShowResultMessageTemporary(msg, _messageTextTimer);
+                KioskTrace.Write("PAY", $"승인 거절 id={paymentId} REPLY={replyCode}");
 
-                _isRequesting = false;
+                IsCardRequesting = false;
                 yield break;
             }
 
             // 여기까지 왔으면 카드 승인 성공
             // Debug.Log("[PAY-HTTP] K1 REPLY 코드 = " + replyCode);
-            SetStatus("카드 승인 완료");
+            // 임시 표시: 지우지 않으면 다음 손님 화면에 "승인 완료"가 남는다
+            ShowResultMessageTemporary("카드 승인 완료", _messageTextTimer);
+            GameManager.Instance.MarkPaid(paymentId);
+            KioskTrace.Write("PAY", $"승인 성공 id={paymentId} 금액={amount}");
 
             // ★ 안전 모드: K1 승인 성공 즉시 로컬에 백업 저장 (데이터 유실 방지)
-            _currentPaymentId = DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + UnityEngine.Random.Range(1000, 9999);
-            SavePaymentToLocalBackup(k1Response, _currentPaymentId);
-            Debug.Log($"[PAY-HTTP] K1 승인 성공 → 로컬 백업 저장 완료 (ID: {_currentPaymentId})");
+            approvedResponse = k1Response;
+            _sendingIds.Add(paymentId);
+            SavePaymentToLocalBackup(k1Response, paymentId, amount);
 
             // ★ K1 승인만 성공하면 바로 다음 화면으로 전환 (사용자 경험 우선)
             if (_proceedOnK1ApprovalOnly)
             {
                 Debug.Log("[PAY-HTTP] K1 승인 성공 → 바로 다음 화면 전환");
+                // 서버 전송이 느려도 다음 손님의 결제 버튼이 막히지 않게 여기서 해제
+                IsCardRequesting = false;
                 OnAllProcessCompleted();
             }
-
-            // 2단계: 받은 JSON 그대로 우리 서버로 전송 (백그라운드, 재시도 포함)
-            yield return StartCoroutine(ForwardK1ResponseToBackendWithRetryCoroutine(k1Response, replyCode, _currentPaymentId));
         }
 
-        _isRequesting = false;
+        // 2단계: 받은 JSON 그대로 우리 서버로 전송 (백그라운드, 재시도 포함)
+        yield return StartCoroutine(ForwardK1ResponseToBackendWithRetryCoroutine(approvedResponse, "0000", paymentId));
+        _sendingIds.Remove(paymentId);
+
+        if (!_proceedOnK1ApprovalOnly) IsCardRequesting = false;
     }
 
     // ─────────────────────────────────────────────
@@ -285,7 +332,7 @@ public class PaymentHttpTester : MonoBehaviour
 
                 // ★ 성공하면 로컬 백업에서 삭제
                 RemovePaymentFromLocalBackup(paymentId);
-                Debug.Log($"[PAY-HTTP] 로컬 백업에서 삭제 완료 (ID: {paymentId})");
+                KioskTrace.Write("PAY", $"서버 저장 성공 id={paymentId} 시도={attempt}");
 
                 // _proceedOnK1ApprovalOnly가 false일 때만 여기서 콜백
                 if (!_proceedOnK1ApprovalOnly)
@@ -307,7 +354,7 @@ public class PaymentHttpTester : MonoBehaviour
 
         // 모든 시도 실패
         Debug.LogError($"[PAY-HTTP] 백엔드 전송 최종 실패 ({totalAttempts}회 시도)");
-        Debug.Log($"[PAY-HTTP] 로컬 백업에 유지됨 (ID: {paymentId}) - 앱 재시작 시 재전송 시도");
+        KioskTrace.Write("PAY", $"서버 저장 실패 id={paymentId} - 로컬 백업 유지, 주기적으로 재전송");
 
         // _proceedOnK1ApprovalOnly가 true면 이미 화면 전환됨, 메시지 표시 안 함
         if (!_proceedOnK1ApprovalOnly && k1Approved)
@@ -318,7 +365,7 @@ public class PaymentHttpTester : MonoBehaviour
         // (선택) 서버 연동 실패 + 승인됨 → 추후 자동 취소 구현 위치
         if (_tryAutoCancelOnBackendFail && k1Approved)
         {
-            TryAutoCancelPayment(k1Json);
+            TryAutoCancelPayment(paymentId);
         }
     }
 
@@ -334,6 +381,7 @@ public class PaymentHttpTester : MonoBehaviour
             request.uploadHandler = new UploadHandlerRaw(bodyRaw);
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
+            request.timeout = _backendTimeoutSeconds;
 
             if (_ignoreCertificateError &&
                 _backendUrl.StartsWith("https", StringComparison.OrdinalIgnoreCase))
@@ -353,7 +401,7 @@ public class PaymentHttpTester : MonoBehaviour
 
             if (!netOk || statusCode == 0)
             {
-                Debug.LogError($"[PAY-HTTP] Backend 요청 실패: {request.error}");
+                Debug.LogError($"[PAY-HTTP] Backend 요청 실패: http={statusCode} {request.error}");
                 onComplete?.Invoke(false);
                 yield break;
             }
@@ -441,7 +489,7 @@ public class PaymentHttpTester : MonoBehaviour
     /// <summary>
     /// K1 승인 즉시 로컬에 백업 저장 (ID 포함)
     /// </summary>
-    private void SavePaymentToLocalBackup(string k1Json, string paymentId)
+    private void SavePaymentToLocalBackup(string k1Json, string paymentId, int amount)
     {
         try
         {
@@ -459,21 +507,19 @@ public class PaymentHttpTester : MonoBehaviour
             {
                 paymentId = paymentId,
                 savedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-                amount = _amount,
-                k1Response = k1Json,
-                retryCount = 0
+                amount = amount,
+                k1Response = k1Json
             };
             failedList.Add(newData);
 
             // JSON으로 저장
-            string json = JsonListToString(failedList);
-            File.WriteAllText(BackupFilePath, json, Encoding.UTF8);
+            WriteBackupFile(failedList);
 
             Debug.Log($"[PAY-HTTP] 로컬 백업 저장 완료: {BackupFilePath} (총 {failedList.Count}건)");
         }
         catch (Exception ex)
         {
-            Debug.LogError($"[PAY-HTTP] 로컬 백업 저장 실패: {ex.Message}");
+            KioskTrace.Write("PAY", $"로컬 백업 저장 실패 id={paymentId}: {ex.Message}");
         }
     }
 
@@ -492,8 +538,7 @@ public class PaymentHttpTester : MonoBehaviour
             {
                 if (failedList.Count > 0)
                 {
-                    string json = JsonListToString(failedList);
-                    File.WriteAllText(BackupFilePath, json, Encoding.UTF8);
+                    WriteBackupFile(failedList);
                 }
                 else
                 {
@@ -525,87 +570,63 @@ public class PaymentHttpTester : MonoBehaviour
         try
         {
             string json = File.ReadAllText(BackupFilePath, Encoding.UTF8);
-            result = JsonStringToList(json);
+            // 파일은 배열 형식이라 JsonUtility 로 읽기 위해 객체로 감싼다
+            result = JsonUtility.FromJson<FailedPaymentList>("{\"items\":" + json + "}").items;
         }
         catch (Exception ex)
         {
-            Debug.LogError($"[PAY-HTTP] 로컬 백업 로드 실패: {ex.Message}");
+            // 덮어쓰면 결제 기록이 사라지므로 손상된 파일은 따로 보관
+            string corruptPath = BackupFilePath + ".corrupt_" + DateTime.Now.ToString("yyyyMMddHHmmss");
+            KioskTrace.Write("PAY", $"로컬 백업 손상 - {corruptPath} 로 보관: {ex.Message}");
+            File.Move(BackupFilePath, corruptPath);
         }
 
         return result;
     }
 
     /// <summary>
-    /// 앱 시작 시 미전송 결제 데이터 재전송 시도
+    /// 백업 파일 저장. 쓰는 도중 전원이 꺼져도 기존 파일이 깨지지 않게 임시 파일을 거친다
     /// </summary>
-    private IEnumerator RetryFailedPaymentsCoroutine()
+    private void WriteBackupFile(List<FailedPaymentData> list)
     {
-        // 앱 시작 후 잠시 대기
+        string wrapped = JsonUtility.ToJson(new FailedPaymentList { items = list });
+        string json = wrapped.Substring(wrapped.IndexOf('['), wrapped.LastIndexOf(']') - wrapped.IndexOf('[') + 1);
+
+        string tempPath = BackupFilePath + ".tmp";
+        File.WriteAllText(tempPath, json, Encoding.UTF8);
+
+        if (File.Exists(BackupFilePath)) File.Replace(tempPath, BackupFilePath, null);
+        else File.Move(tempPath, BackupFilePath);
+    }
+
+    /// <summary>
+    /// 앱 시작 5초 후, 이후 주기적으로 미전송 결제를 재전송
+    /// (키오스크는 며칠씩 켜 두므로 재시작 때만 보내면 서버 누락이 오래 남는다)
+    /// </summary>
+    private IEnumerator ResendLoopCoroutine()
+    {
         yield return new WaitForSeconds(5f);
 
-        List<FailedPaymentData> failedList = LoadFailedPayments();
-        if (failedList.Count == 0)
+        while (true)
         {
-            Debug.Log("[PAY-HTTP] 미전송 결제 데이터 없음");
-            yield break;
+            yield return StartCoroutine(ResendFailedPaymentsCoroutine());
+            yield return new WaitForSeconds(_resendIntervalSeconds);
         }
+    }
 
-        Debug.Log($"[PAY-HTTP] 미전송 결제 데이터 {failedList.Count}건 재전송 시도");
-
-        var successIds = new List<string>(); // 성공한 ID 목록
-
-        for (int i = 0; i < failedList.Count; i++)
+    private IEnumerator ResendFailedPaymentsCoroutine()
+    {
+        foreach (FailedPaymentData data in LoadFailedPayments())
         {
-            var data = failedList[i];
-            data.retryCount++;
+            if (!_sendingIds.Add(data.paymentId)) continue;
 
-            Debug.Log($"[PAY-HTTP] 재전송 시도 #{i + 1}: {data.savedAt} (ID: {data.paymentId}, 시도 횟수: {data.retryCount})");
+            bool isSuccess = false;
+            yield return StartCoroutine(SendToBackendOnceCoroutine(data.k1Response, result => isSuccess = result));
 
-            // 재시도 횟수 포함해서 시도
-            bool success = false;
-            int retryAttempts = _immediateRetryCount + 1;
+            if (isSuccess) RemovePaymentFromLocalBackup(data.paymentId);
+            KioskTrace.Write("PAY", $"미전송 결제 재전송 {(isSuccess ? "성공" : "실패")} id={data.paymentId} 결제시각={data.savedAt}");
 
-            for (int attempt = 1; attempt <= retryAttempts; attempt++)
-            {
-                yield return StartCoroutine(SendToBackendOnceCoroutine(data.k1Response, (result) => success = result));
-
-                if (success)
-                {
-                    Debug.Log($"[PAY-HTTP] 재전송 성공 #{i + 1} (시도 {attempt}회)");
-                    successIds.Add(data.paymentId);
-                    break;
-                }
-
-                if (attempt < retryAttempts)
-                {
-                    yield return new WaitForSeconds(_retryInterval);
-                }
-            }
-
-            if (!success)
-            {
-                Debug.LogWarning($"[PAY-HTTP] 재전송 최종 실패 #{i + 1} (ID: {data.paymentId})");
-            }
-
-            // 요청 간 간격
-            yield return new WaitForSeconds(1f);
-        }
-
-        // 성공한 건 삭제
-        foreach (var id in successIds)
-        {
-            RemovePaymentFromLocalBackup(id);
-        }
-
-        // 결과 로그
-        int remaining = failedList.Count - successIds.Count;
-        if (remaining > 0)
-        {
-            Debug.Log($"[PAY-HTTP] 재전송 완료 - 성공: {successIds.Count}건, 실패: {remaining}건 (다음 앱 시작 시 재시도)");
-        }
-        else
-        {
-            Debug.Log("[PAY-HTTP] 모든 미전송 건 재전송 완료");
+            _sendingIds.Remove(data.paymentId);
         }
     }
 
@@ -620,130 +641,12 @@ public class PaymentHttpTester : MonoBehaviour
         public string savedAt;
         public int amount;
         public string k1Response;
-        public int retryCount;
     }
 
-    /// <summary>
-    /// List를 JSON 문자열로 변환 (간단한 수동 직렬화)
-    /// </summary>
-    private string JsonListToString(List<FailedPaymentData> list)
+    [Serializable]
+    private class FailedPaymentList
     {
-        var sb = new StringBuilder();
-        sb.Append('[');
-        for (int i = 0; i < list.Count; i++)
-        {
-            if (i > 0) sb.Append(',');
-            sb.Append('{');
-            sb.AppendFormat("\"paymentId\":\"{0}\",", EscapeJsonString(list[i].paymentId ?? ""));
-            sb.AppendFormat("\"savedAt\":\"{0}\",", EscapeJsonString(list[i].savedAt));
-            sb.AppendFormat("\"amount\":{0},", list[i].amount);
-            sb.AppendFormat("\"k1Response\":\"{0}\",", EscapeJsonString(list[i].k1Response));
-            sb.AppendFormat("\"retryCount\":{0}", list[i].retryCount);
-            sb.Append('}');
-        }
-        sb.Append(']');
-        return sb.ToString();
-    }
-
-    /// <summary>
-    /// JSON 문자열을 List로 변환 (간단한 수동 역직렬화)
-    /// </summary>
-    private List<FailedPaymentData> JsonStringToList(string json)
-    {
-        var result = new List<FailedPaymentData>();
-        if (string.IsNullOrEmpty(json) || !json.StartsWith("["))
-            return result;
-
-        // 간단한 파싱: 각 객체를 분리
-        int depth = 0;
-        int objStart = -1;
-
-        for (int i = 0; i < json.Length; i++)
-        {
-            char c = json[i];
-            if (c == '{')
-            {
-                if (depth == 0) objStart = i;
-                depth++;
-            }
-            else if (c == '}')
-            {
-                depth--;
-                if (depth == 0 && objStart >= 0)
-                {
-                    string objJson = json.Substring(objStart, i - objStart + 1);
-                    var data = ParseFailedPaymentData(objJson);
-                    if (data != null)
-                        result.Add(data);
-                    objStart = -1;
-                }
-            }
-        }
-
-        return result;
-    }
-
-    private FailedPaymentData ParseFailedPaymentData(string objJson)
-    {
-        try
-        {
-            var data = new FailedPaymentData();
-            data.paymentId = ExtractJsonStringField(objJson, "paymentId") ?? "";
-            data.savedAt = ExtractJsonStringField(objJson, "savedAt") ?? "";
-            data.k1Response = UnescapeJsonString(ExtractJsonStringField(objJson, "k1Response") ?? "");
-
-            string amountStr = ExtractJsonNumberField(objJson, "amount");
-            int.TryParse(amountStr, out data.amount);
-
-            string retryStr = ExtractJsonNumberField(objJson, "retryCount");
-            int.TryParse(retryStr, out data.retryCount);
-
-            // paymentId가 없는 기존 데이터 호환성
-            if (string.IsNullOrEmpty(data.paymentId))
-            {
-                data.paymentId = data.savedAt.Replace("-", "").Replace(":", "").Replace(" ", "") + "_legacy";
-            }
-
-            return data;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private string ExtractJsonNumberField(string json, string fieldName)
-    {
-        string pattern = "\"" + fieldName + "\"";
-        int idx = json.IndexOf(pattern, StringComparison.Ordinal);
-        if (idx < 0) return null;
-
-        idx = json.IndexOf(':', idx);
-        if (idx < 0) return null;
-
-        int start = idx + 1;
-        while (start < json.Length && char.IsWhiteSpace(json[start])) start++;
-
-        int end = start;
-        while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '-'))
-            end++;
-
-        if (end > start)
-            return json.Substring(start, end - start);
-
-        return null;
-    }
-
-    private string EscapeJsonString(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return s;
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r");
-    }
-
-    private string UnescapeJsonString(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return s;
-        return s.Replace("\\\"", "\"").Replace("\\\\", "\\").Replace("\\n", "\n").Replace("\\r", "\r");
+        public List<FailedPaymentData> items = new List<FailedPaymentData>();
     }
 
     // ─────────────────────────────────────────────
@@ -754,92 +657,18 @@ public class PaymentHttpTester : MonoBehaviour
     /// TODO: K1 / VAN "승인 취소" 프로토콜 연결 시 여기서 호출.
     /// 지금은 단순히 로그만 찍고 아무 것도 하지 않는다.
     /// </summary>
-    private void TryAutoCancelPayment(string k1Json)
+    private void TryAutoCancelPayment(string paymentId)
     {
         Debug.LogWarning(
             "[PAY-HTTP] 자동 승인취소 시도를 해야 하는 상황입니다. " +
             "실제 취소는 VAN / tPayDaemon 승인취소 API 스펙에 맞춰 별도 구현이 필요합니다.\n" +
-            "참고용 K1 응답 데이터: " + k1Json
+            $"결제 ID: {paymentId}"
         );
     }
 
     // ─────────────────────────────────────────────
     // JSON Helper
     // ─────────────────────────────────────────────
-
-    private void LogAllJsonFields(string json, string prefix)
-    {
-        if (string.IsNullOrEmpty(json)) return;
-
-        var matches = Regex.Matches(
-            json,
-            "\"(?<key>[^\"\\r\\n]+)\"\\s*:\\s*\"(?<value>[^\"\\r\\n]*)\""
-        );
-
-        foreach (Match m in matches)
-        {
-            var key = m.Groups["key"].Value;
-            var value = m.Groups["value"].Value;
-            // Debug.Log($"{prefix} {key} = {value}");
-        }
-    }
-
-    private string PrettyPrintJson(string json)
-    {
-        if (string.IsNullOrEmpty(json))
-            return json;
-
-        var sb = new StringBuilder();
-        bool inQuotes = false;
-        int indent = 0;
-
-        for (int i = 0; i < json.Length; i++)
-        {
-            char ch = json[i];
-
-            if (ch == '\"')
-            {
-                sb.Append(ch);
-                bool escaped = false;
-                int index = i;
-                while (index > 0 && json[--index] == '\\')
-                    escaped = !escaped;
-                if (!escaped) inQuotes = !inQuotes;
-            }
-            else if (!inQuotes)
-            {
-                switch (ch)
-                {
-                    case '{':
-                    case '[':
-                        sb.Append(ch);
-                        sb.Append('\n');
-                        indent++;
-                        sb.Append(new string(' ', indent * 2));
-                        continue;
-                    case '}':
-                    case ']':
-                        sb.Append('\n');
-                        indent--;
-                        sb.Append(new string(' ', indent * 2));
-                        sb.Append(ch);
-                        continue;
-                    case ',':
-                        sb.Append(ch);
-                        sb.Append('\n');
-                        sb.Append(new string(' ', indent * 2));
-                        continue;
-                    case ':':
-                        sb.Append(" : ");
-                        continue;
-                }
-            }
-
-            sb.Append(ch);
-        }
-
-        return sb.ToString();
-    }
 
     private string ExtractJsonStringField(string json, string fieldName)
     {
@@ -893,6 +722,13 @@ public class PaymentHttpTester : MonoBehaviour
 
     private void SetStatus(string msg)
     {
+        // 이전 메시지의 자동 삭제 타이머가 새 메시지를 지우지 않게 정리
+        if (_clearStatusCoroutine != null)
+        {
+            StopCoroutine(_clearStatusCoroutine);
+            _clearStatusCoroutine = null;
+        }
+
         if (_statusText != null)
             _statusText.text = msg;
 

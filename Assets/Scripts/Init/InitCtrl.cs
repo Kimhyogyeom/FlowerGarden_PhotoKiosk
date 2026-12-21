@@ -145,6 +145,8 @@ public class InitCtrl : MonoBehaviour
             yield return new WaitForSeconds(1f);
         }
 
+        while (_fadeAnimationCtrl.IsFading) yield return null;
+
         // 지정 시간이 모두 지나면 자동 초기화
         ResetManager();
 
@@ -164,6 +166,9 @@ public class InitCtrl : MonoBehaviour
     /// </summary>
     private void ResetManager()
     {
+        // Print → Output(출력 완료) → Ready(초기화) 화면 전환. 전환 중이면 중복 초기화하지 않음
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.PrintToOutput)) return;
+
         // ★ 모드 변경 전에 스티커 패널 리셋 (현재 모드 기준으로 원래 위치 복원)
         StickerReset();
 
@@ -180,11 +185,6 @@ public class InitCtrl : MonoBehaviour
         // 코루틴 참조 초기화
         _resetCallbackRoutine = null;
 
-
-        // 효과음 + 페이드 시작
-        // Print → Output(출력 완료) → Ready(초기화) 화면 전환
-        _fadeAnimationCtrl.SetState(FadeState.PrintToOutput);
-        _fadeAnimationCtrl.StartFade();
 
         // ─────────────────────────────────────────────────────────
         HightAndWidthReset();   // 가로 / 세로 모드 초기화

@@ -150,41 +150,52 @@ public class FadeAnimationCtrl : MonoBehaviour
     /// </summary>
     public FadeState CurrentState { get; private set; } = FadeState.InitializeReady;
 
-    /// <summary>
-    /// 페이드 시작 (외부에서 버튼 클릭 시 호출)  
-    /// - Animator의 "Fade" Bool 파라미터를 true로 설정하여 페이드 인 시작  
-    /// - 페이드 인 사운드 재생
-    /// </summary>
-    public void StartFade()
-    {
-        // print("StartFade 호출이요~!");
+    // 페이드 클립은 0.5초. 이 시간이 지나도 종료 이벤트가 없으면 강제로 마무리
+    private const float FadeTimeoutSeconds = 3f;
 
-        if (_fadeAnimator != null)
-        {
-            _fadeAnimator.SetBool("Fade", true);
-            // Sound
-        }
-        else
+    private bool _isFading;
+    private float _fadeStartedAt;
+
+    /// <summary>화면 전환이 진행 중인지 여부</summary>
+    public bool IsFading => _isFading;
+
+    /// <summary>
+    /// 화면 전환 시작 (외부에서 버튼 클릭 시 호출)
+    /// - 이미 전환 중이면 거부한다. 전환 도중 목적지가 바뀌어
+    ///   결제 완료 화면이 뒤로가기/결제 화면으로 덮이는 것을 막기 위함
+    /// </summary>
+    /// <returns>전환을 시작했으면 true</returns>
+    public bool TryStartFade(FadeState nextState)
+    {
+        if (_fadeAnimator == null)
         {
             UnityEngine.Debug.LogWarning("_fadeAnimator reference is missing");
+            return false;
         }
-    }
 
-    /// <summary>
-    /// 상태 변경 메서드 (외부에서 호출)
-    /// - private set을 통해 외부에서 직접 CurrentState 수정 불가
-    /// - 이 메서드를 통해서만 상태 변경 가능 (디버그 로그 추가 가능)
-    /// </summary>
-    public void SetState(FadeState newState)
-    {
-        CurrentState = newState;
-        // UnityEngine.Debug.Log($"[FadeState] {CurrentState}");
+        if (_isFading)
+        {
+            KioskTrace.Write("FADE", $"무시: {nextState} (진행 중: {CurrentState})");
+            return false;
+        }
+
+        CurrentState = nextState;
+        _isFading = true;
+        _fadeStartedAt = Time.unscaledTime;
+        _fadeAnimator.SetBool("Fade", true);
+        // 직전 전환이 끝난 프레임에 바로 시작하면 플래그 변화가 감지되지 않아 직접 재생
+        _fadeAnimator.Play("FadeIn", 0, 0f);
+        KioskTrace.Write("FADE", $"시작: {nextState}");
+        return true;
     }
 
     private void Update()
     {
-        // 디버그용 (상태 값 확인용)
-        // UnityEngine.Debug.Log($"CurrentState : {CurrentState}");
+        if (_isFading && Time.unscaledTime - _fadeStartedAt > FadeTimeoutSeconds)
+        {
+            UnityEngine.Debug.LogWarning($"[FADE] 종료 이벤트 누락 - 강제 진행: {CurrentState}");
+            OnFadeEnd();
+        }
     }
 
     /// <summary>
@@ -194,7 +205,9 @@ public class FadeAnimationCtrl : MonoBehaviour
     /// </summary>
     public void OnFadeEnd()
     {
-        // print("OnFadeEnd 호출이요~!");
+        // 중복 이벤트로 다음 화면까지 연달아 넘어가는 것 방지
+        if (!_isFading) return;
+        _isFading = false;
 
         if (_fadeAnimator == null)
         {
@@ -239,6 +252,7 @@ public class FadeAnimationCtrl : MonoBehaviour
             case FadeState.SelectToFilming:
                 // Select → Filming 전환 (촬영 버튼 대기 상태)
                 CurrentState = FadeState.FilmingToPayment;
+                _homeButtonCtrl.SetFilmingHomeVisible(true);
                 if (_filmingPanelCtrl != null)
                 {
                     _filmingPanelCtrl.PanelChanger();
@@ -275,6 +289,8 @@ public class FadeAnimationCtrl : MonoBehaviour
                 {
                     _guidePanelCtrl.OnGuideCompleted();
                 }
+                // 결제가 끝난 촬영 중에는 홈으로 나갈 수 없게 숨김
+                _homeButtonCtrl.SetFilmingHomeVisible(false);
                 _filmingPanelCtrl.FadeEndCallBack();
                 break;
 

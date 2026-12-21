@@ -1,4 +1,7 @@
+using System;
+using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 /// <summary>
 /// 인쇄 상태 전환 컨트롤러
@@ -20,6 +23,51 @@ public class OutputSuccessCtrl : MonoBehaviour
 
     [SerializeField] private GameObject _backButtonObject;
     // 인쇄 완료 후 다시 처음 화면으로 돌아가는 버튼 오브젝트
+
+    [Header("Print Fail")]
+    [SerializeField] private GameObject _outputFailObject;
+    // 인쇄 실패 안내 화면 (전체 화면 덮개)
+
+    [SerializeField] private TextMeshProUGUI _outputFailInfoText;
+    // 직원이 결제 건을 찾을 수 있도록 시각/결제번호 표시
+
+    [SerializeField] private Button _outputFailHomeButton;
+
+    private void Awake()
+    {
+        if (_outputFailHomeButton != null)
+            _outputFailHomeButton.onClick.AddListener(OnClickFailHome);
+    }
+
+    private void OnDestroy()
+    {
+        if (_outputFailHomeButton != null)
+            _outputFailHomeButton.onClick.RemoveListener(OnClickFailHome);
+    }
+
+    /// <summary>
+    /// 인쇄 실패 시 호출. 안내를 띄우고, 완료 때와 같은 타이머로 처음 화면에 복귀
+    /// </summary>
+    public void OutputFailObjChange()
+    {
+        OutputSuccessObjChange();
+
+        if (_outputFailInfoText != null)
+        {
+            string paidId = GameManager.Instance.PaidId;
+            _outputFailInfoText.text = $"시각: {DateTime.Now:yyyy-MM-dd HH:mm}" +
+                                       (string.IsNullOrEmpty(paidId) ? "" : $"\n결제번호: {paidId}");
+        }
+
+        if (_outputFailObject != null) _outputFailObject.SetActive(true);
+        else Debug.LogWarning("[Print] _outputFailObject reference is missing");
+    }
+
+    // 기존 '처음으로' 버튼과 같은 초기화 경로를 사용
+    private void OnClickFailHome()
+    {
+        if (_backButtonObject.TryGetComponent(out Button backButton)) backButton.onClick.Invoke();
+    }
 
     /// <summary>
     /// 인쇄 완료 시 호출
@@ -59,5 +107,7 @@ public class OutputSuccessCtrl : MonoBehaviour
 
         // 되돌아가기 버튼 숨기기
         _backButtonObject.SetActive(false);
+
+        if (_outputFailObject != null) _outputFailObject.SetActive(false);
     }
 }

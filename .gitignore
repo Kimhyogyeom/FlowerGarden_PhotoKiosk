@@ -33,3 +33,7 @@ Assets/StreamingAssets/ncp_secrets.json.meta
 
 # 운영 매뉴얼 문서 (외부 배포용)
 MANUAL_*.md
+
+# 키오스크 런타임 로그/결제 백업 (결제 정보 포함)
+/KioskLogs/
+/PaymentBackup/

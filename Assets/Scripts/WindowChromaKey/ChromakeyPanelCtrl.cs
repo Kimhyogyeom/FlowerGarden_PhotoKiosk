@@ -26,8 +26,7 @@ public class ChromakeyPanelCtrl : MonoBehaviour
     {
         SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
         // Select → Filming(Quantity) 화면 전환
-        _fadeAnimationCtrl.SetState(FadeState.SelectToFilming);
-        _fadeAnimationCtrl.StartFade();
+        if (!_fadeAnimationCtrl.TryStartFade(FadeState.SelectToFilming)) return;
     }
     /// <summary>
     /// 외부(Fade-Animation 호출용)

@@ -67,13 +67,12 @@ public class ReadyPanelTransitionCtrl : MonoBehaviour
     {
         if (_fadeAnimationCtrl != null)
         {
+            // 연타 시 두 번째 입력은 무시
+            if (!_fadeAnimationCtrl.TryStartFade(FadeState.ReadyToMode)) return;
+
             // 상태 변경 (Ready → Mode 전환)
             GameManager.Instance.SetState(KioskState.Mode);
             SoundManager.Instance.PlaySFX(SoundManager.Instance._soundDatabase._buttonClickSound);
-
-            // 페이드 상태 설정 및 애니메이션 시작
-            _fadeAnimationCtrl.SetState(FadeState.ReadyToMode);
-            _fadeAnimationCtrl.StartFade();
         }
         else
         {
