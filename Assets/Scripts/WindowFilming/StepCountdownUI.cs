@@ -13,6 +13,8 @@ using UnityEngine.UI;
 /// </summary>
 public class StepCountdownUI : MonoBehaviour
 {
+    private const float MAX_CAPTURE_SIZE = 2000f; // 사진 긴 변 최대 픽셀 (4K 카메라일 때 메모리 보호)
+
     [Header("Setting Component")]
     [SerializeField] private FilmingEndCtrl _filmingEndCtrl;
     [SerializeField] private PrintController _printController;
@@ -43,6 +45,9 @@ public class StepCountdownUI : MonoBehaviour
 
     [Tooltip("최종 인쇄에 사용할 RawImage (옵션). 비우면 인쇄 스킵.")]
     [SerializeField] private RawImage _photoImageForPrint;
+
+    [Tooltip("true: 카메라 원본 해상도로 사진 생성 / false: 화면에 보이는 크기로 캡처 (저화질)")]
+    [SerializeField] private bool _captureFromCameraSource = true;
 
     [Header("Virtual Capture Rect")]
     [Tooltip("true면, RawImage 실제 사이즈와 관계없이 이 가상 크기만큼만 중앙에서 캡처")]
@@ -463,6 +468,13 @@ public class StepCountdownUI : MonoBehaviour
             //           $"capScreen=({capW}x{capH}) at ({capX},{capY})");
         }
 
+        // 화면 표시 영역 안에서의 캡처 위치 (0~1)
+        Rect captureArea = new Rect(
+            (capX - fullX) / Mathf.Max(1f, fullW),
+            (capY - fullY) / Mathf.Max(1f, fullH),
+            capW / Mathf.Max(1f, fullW),
+            capH / Mathf.Max(1f, fullH));
+
         // 3) 화면 범위로 클램프
         capX = Mathf.Clamp(capX, 0, Screen.width);
         capY = Mathf.Clamp(capY, 0, Screen.height);
@@ -474,9 +486,15 @@ public class StepCountdownUI : MonoBehaviour
         int ix = Mathf.RoundToInt(capX);
         int iy = Mathf.RoundToInt(capY);
 
-        var tex = new Texture2D(iw, ih, TextureFormat.RGBA32, false);
-        tex.ReadPixels(new Rect(ix, iy, iw, ih), 0, 0);
-        tex.Apply();
+        // 카메라 원본에서 바로 생성하고, 불가능하면 기존처럼 화면을 캡처
+        Texture2D tex = _captureFromCameraSource ? CaptureFromCameraSource(captureArea, capW / Mathf.Max(1f, capH)) : null;
+        if (tex == null)
+        {
+            tex = new Texture2D(iw, ih, TextureFormat.RGBA32, false);
+            tex.ReadPixels(new Rect(ix, iy, iw, ih), 0, 0);
+            tex.Apply();
+        }
+        KioskTrace.Write("SHOT", $"{stepIndex + 1}번째 사진 {tex.width}x{tex.height}");
 
         // === 업스케일 처리 ===
         Texture2D finalTex = tex;
@@ -554,6 +572,45 @@ public class StepCountdownUI : MonoBehaviour
             foreach (var item in _ignoreForCapture)
                 if (item != null) item.color = Color.white;
         }
+    }
+
+    /// <summary>
+    /// 화면을 거치지 않고 카메라 원본 텍스처에서 사진 생성
+    /// - 화면에 보이는 구도/좌우반전/비율은 그대로 유지하고 해상도만 원본 수준으로 높인다
+    /// - 사용할 수 없는 상태면 null 반환
+    /// </summary>
+    private Texture2D CaptureFromCameraSource(Rect area, float aspect)
+    {
+        var source = _targetRawImage.texture as WebCamTexture;
+        if (source == null || !source.isPlaying || source.width < 100 || source.videoRotationAngle != 0)
+            return null;
+
+        return RenderSourceArea(source, _targetRawImage.uvRect, area, aspect);
+    }
+
+    private static Texture2D RenderSourceArea(Texture source, Rect uv, Rect area, float aspect)
+    {
+        var scale = new Vector2(uv.width * area.width, uv.height * area.height);
+        var offset = new Vector2(uv.x + uv.width * area.x, uv.y + uv.height * area.y);
+
+        // 화면 비율을 지키면서 가로/세로 모두 원본 픽셀 수 이상이 되는 크기
+        float outH = Mathf.Max(source.height * Mathf.Abs(scale.y), source.width * Mathf.Abs(scale.x) / aspect);
+        float limit = Mathf.Min(1f, MAX_CAPTURE_SIZE / Mathf.Max(outH, outH * aspect));
+        int h = Mathf.RoundToInt(outH * limit);
+        int w = Mathf.RoundToInt(outH * aspect * limit);
+
+        var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        var prev = RenderTexture.active;
+        Graphics.Blit(source, rt, scale, offset);
+
+        RenderTexture.active = rt;
+        var result = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        result.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+        result.Apply();
+
+        RenderTexture.active = prev;
+        RenderTexture.ReleaseTemporary(rt);
+        return result;
     }
 
     // ================== Util ==================

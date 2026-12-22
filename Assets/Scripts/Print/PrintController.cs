@@ -2232,11 +2232,15 @@ public class PrintController : MonoBehaviour
         PrintHierarchyDebug(frameRect, 0);
         Debug.Log($"[Print] ========== 프레임 구조 분석 끝 ==========");
 
-        // 1) 자식 요소들 먼저 그리기 (4컷 사진) - 프레임 아래에 깔림
-        DrawChildrenCPU(pixels, outW, outH, frameRect, frameWorldRect);
+        // 1) 4컷 사진 그리기 - 프레임의 뚫린 칸에 맞춰 채우고, 불가능하면 기존처럼 UI 위치대로 그림
+        Image frameImage = frameRect.GetComponent<Image>();
+        if (!DrawPhotosIntoFrameHoles(pixels, outW, outH, frameRect, frameWorldRect, frameImage))
+        {
+            KioskTrace.Write("PRINT", $"프레임 칸 자동 맞춤 실패 → 기존 방식 사용: {(frameImage && frameImage.sprite ? frameImage.sprite.name : "없음")}");
+            DrawChildrenCPU(pixels, outW, outH, frameRect, frameWorldRect);
+        }
 
         // 2) 프레임 이미지 그리기 (투명 영역으로 사진이 보임, 알파 블렌딩)
-        Image frameImage = frameRect.GetComponent<Image>();
         if (frameImage != null && frameImage.enabled && frameImage.sprite != null)
         {
             Texture2D frameTex = GetReadableTexture(frameImage.sprite.texture);
@@ -2267,6 +2271,137 @@ public class PrintController : MonoBehaviour
         LogToFile($"CPU 합성 캡처: {outW}x{outH}");
 
         return result;
+    }
+
+    /// <summary>
+    /// 프레임 그림에서 뚫린 칸을 찾아 사진으로 빈틈없이 채우기
+    /// - 사진 비율은 유지하고, 칸보다 남는 부분만 가운데 기준으로 잘라낸다
+    /// - 사진 칸을 하나라도 찾지 못하면 아무것도 그리지 않고 false
+    /// </summary>
+    private bool DrawPhotosIntoFrameHoles(Color32[] pixels, int outW, int outH, RectTransform frameRect, Rect frameWorldRect, Image frameImage)
+    {
+        if (frameImage == null || !frameImage.enabled || frameImage.sprite == null) return false;
+
+        var photos = new System.Collections.Generic.List<Image>();
+        foreach (Transform grid in frameRect)
+        {
+            if (!grid.gameObject.activeSelf || !grid.name.Contains("GameObjectGrid")) continue;
+            foreach (Image image in grid.GetComponentsInChildren<Image>(true))
+            {
+                if (image.name.StartsWith("ImageSelect") && !image.name.Contains("Mask") && image.sprite != null)
+                    photos.Add(image);
+            }
+        }
+        if (photos.Count == 0) return false;
+
+        Texture2D frameTex = GetReadableTexture(frameImage.sprite.texture);
+        if (frameTex == null) return false;
+        int fw = frameTex.width, fh = frameTex.height;
+        Color32[] framePixels = frameTex.GetPixels32();
+        if (frameTex != frameImage.sprite.texture) Destroy(frameTex);
+
+        // 사진 중심에서 퍼져 나가며 뚫린 칸 하나하나에 번호를 매긴다
+        var holeIds = new byte[fw * fh];
+        var bounds = new RectInt[photos.Count];
+        for (int i = 0; i < photos.Count; i++)
+        {
+            Vector2 center = CalculateRelativeRect(GetWorldRect(photos[i].rectTransform), frameWorldRect, fw, fh).center;
+            if (!FillFrameHole(framePixels, holeIds, fw, fh, (int)center.x, (int)center.y, (byte)(i + 1), out bounds[i]))
+                return false;
+        }
+
+        for (int i = 0; i < photos.Count; i++)
+        {
+            Texture2D photoTex = GetReadableTexture(photos[i].sprite.texture);
+            if (photoTex == null) return false;
+
+            BlitPhotoIntoHole(pixels, outW, outH, photoTex, holeIds, fw, fh, (byte)(i + 1), bounds[i]);
+            if (photoTex != photos[i].sprite.texture) Destroy(photoTex);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 시작점과 이어진 투명 영역에 번호를 매기고 범위를 구한다 (반투명 가장자리 포함)
+    /// </summary>
+    private static bool FillFrameHole(Color32[] framePixels, byte[] holeIds, int w, int h, int startX, int startY, byte id, out RectInt bounds)
+    {
+        const byte OPAQUE_ALPHA = 245; // BlitTextureCPU_Alpha가 불투명으로 덮는 기준과 같아야 틈이 없다
+
+        bounds = default;
+        if (startX < 0 || startY < 0 || startX >= w || startY >= h) return false;
+
+        int start = startY * w + startX;
+        if (framePixels[start].a >= OPAQUE_ALPHA || holeIds[start] != 0) return false;
+
+        int minX = startX, maxX = startX, minY = startY, maxY = startY, count = 0;
+        var stack = new System.Collections.Generic.Stack<int>();
+        holeIds[start] = id;
+        stack.Push(start);
+
+        while (stack.Count > 0)
+        {
+            int p = stack.Pop();
+            int x = p % w, y = p / w;
+            count++;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+
+            if (x > 0) Visit(p - 1);
+            if (x < w - 1) Visit(p + 1);
+            if (y > 0) Visit(p - w);
+            if (y < h - 1) Visit(p + w);
+        }
+
+        bounds = new RectInt(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        return count > w * h / 100; // 장식용 작은 구멍은 사진 칸이 아님
+
+        void Visit(int q)
+        {
+            if (holeIds[q] != 0 || framePixels[q].a >= OPAQUE_ALPHA) return;
+            holeIds[q] = id;
+            stack.Push(q);
+        }
+    }
+
+    /// <summary>
+    /// 해당 번호의 칸에만 사진을 채운다 (비율 유지, 넘치는 부분은 가운데 기준으로 잘림)
+    /// </summary>
+    private void BlitPhotoIntoHole(Color32[] destPixels, int destW, int destH, Texture2D photo, byte[] holeIds, int holeW, int holeH, byte id, RectInt bounds)
+    {
+        Color32[] src = photo.GetPixels32();
+        int srcW = photo.width, srcH = photo.height;
+
+        // 프레임을 그릴 때와 같은 좌표 변환
+        float toHoleX = holeW / (float)destW;
+        float toHoleY = holeH / (float)destH;
+
+        float x0 = bounds.xMin / toHoleX, x1 = bounds.xMax / toHoleX;
+        float y0 = bounds.yMin / toHoleY, y1 = bounds.yMax / toHoleY;
+        float scale = Mathf.Min(srcW / (x1 - x0), srcH / (y1 - y0));
+        float centerX = (x0 + x1) * 0.5f, centerY = (y0 + y1) * 0.5f;
+
+        int startX = Mathf.Max(0, Mathf.FloorToInt(x0) - 1), endX = Mathf.Min(destW, Mathf.CeilToInt(x1) + 1);
+        int startY = Mathf.Max(0, Mathf.FloorToInt(y0) - 1), endY = Mathf.Min(destH, Mathf.CeilToInt(y1) + 1);
+
+        // 줄마다 독립 계산이라 여러 코어로 나눠도 결과는 같다 (인쇄 중 화면 멈춤 단축)
+        System.Threading.Tasks.Parallel.For(startY, endY, y =>
+        {
+            int holeRow = Mathf.Clamp((int)(y * toHoleY), 0, holeH - 1) * holeW;
+            float srcY = srcH * 0.5f + (y + 0.5f - centerY) * scale - 0.5f;
+
+            for (int x = startX; x < endX; x++)
+            {
+                if (holeIds[holeRow + Mathf.Clamp((int)(x * toHoleX), 0, holeW - 1)] != id) continue;
+
+                float srcX = srcW * 0.5f + (x + 0.5f - centerX) * scale - 0.5f;
+                Color32 c = SampleBilinear(src, srcW, srcH, srcX, srcY);
+                c.a = 255;
+                destPixels[y * destW + x] = c;
+            }
+        });
     }
 
     /// <summary>
@@ -2829,7 +2964,8 @@ public class PrintController : MonoBehaviour
 
         // 샤프닝 커널 (중심 강조, 주변 빼기)
         // 원본 + strength * (원본 - 블러)
-        for (int y = 0; y < height; y++)
+        // 줄마다 독립 계산이라 여러 코어로 나눠도 결과는 같다
+        System.Threading.Tasks.Parallel.For(0, height, y =>
         {
             for (int x = 0; x < width; x++)
             {
@@ -2871,7 +3007,7 @@ public class PrintController : MonoBehaviour
                     center.a
                 );
             }
-        }
+        });
 
         return result;
     }
@@ -2895,7 +3031,8 @@ public class PrintController : MonoBehaviour
         float scaleX = (float)srcW / destRect.width;
         float scaleY = (float)srcH / destRect.height;
 
-        for (int y = startY; y < endY; y++)
+        // 줄마다 독립 계산이라 여러 코어로 나눠도 결과는 같다 (인쇄 중 화면 멈춤 단축)
+        System.Threading.Tasks.Parallel.For(startY, endY, y =>
         {
             float srcY = (y - destRect.y) * scaleY;
             int sy = Mathf.Clamp((int)srcY, 0, srcH - 1);
@@ -2932,7 +3069,7 @@ public class PrintController : MonoBehaviour
                     );
                 }
             }
-        }
+        });
     }
 
     /// <summary>

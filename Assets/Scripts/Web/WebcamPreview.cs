@@ -52,8 +52,6 @@ public class WebcamPreview : MonoBehaviour
 
     // 회전/플립 값 캐싱용
     private int _lastRotation = -999;
-    private bool _lastVerticallyMirrored = false;
-    private bool _lastHorizontalMirrored = false;
 
     // 현재 장치 이름
     private string _currentDeviceName;
@@ -194,27 +192,9 @@ public class WebcamPreview : MonoBehaviour
         int rot = _tex.videoRotationAngle;
         bool vert = _tex.videoVerticallyMirrored;
 
-        // === 좌우반전 값이 바뀐 경우에만 UV 갱신 ===
-        if (_mirrorHorizontal != _lastHorizontalMirrored)
-        {
-            var uv = _webcamTarget.uvRect;
-            uv.x = _mirrorHorizontal ? 1f : 0f;
-            uv.width = _mirrorHorizontal ? -1f : 1f;
-            _webcamTarget.uvRect = uv;
-
-            _lastHorizontalMirrored = _mirrorHorizontal;
-        }
-
-        // === 상하 반전 값이 바뀐 경우에만 UV 갱신 ===
-        if (vert != _lastVerticallyMirrored)
-        {
-            var uv = _webcamTarget.uvRect;
-            uv.y = vert ? 1f : 0f;
-            uv.height = vert ? -1f : 1f;
-            _webcamTarget.uvRect = uv;
-
-            _lastVerticallyMirrored = vert;
-        }
+        // === 반전 + 화면 비율에 맞춘 UV (값이 바뀐 경우에만 갱신) ===
+        Rect targetUv = CalculateUvRect(_tex.width, _tex.height, _webcamTarget.rectTransform.rect.size, _mirrorHorizontal, vert);
+        if (_webcamTarget.uvRect != targetUv) _webcamTarget.uvRect = targetUv;
 
         // === 회전 값이 바뀐 경우에만 RectTransform 회전 갱신 ===
         if (rot != _lastRotation)
@@ -222,6 +202,26 @@ public class WebcamPreview : MonoBehaviour
             _webcamTarget.rectTransform.localEulerAngles = new Vector3(0f, 0f, -rot);
             _lastRotation = rot;
         }
+    }
+
+    /// <summary>
+    /// 영상이 눌리거나 늘어나지 않도록, 표시 영역 비율에 맞게 가운데를 잘라 쓰는 UV 계산
+    /// </summary>
+    private static Rect CalculateUvRect(int texWidth, int texHeight, Vector2 viewSize, bool mirror, bool flipVertical)
+    {
+        float texAspect = texWidth / (float)Mathf.Max(1, texHeight);
+        float viewAspect = viewSize.x / Mathf.Max(1f, viewSize.y);
+
+        float w = Mathf.Min(1f, viewAspect / texAspect);
+        float h = Mathf.Min(1f, texAspect / viewAspect);
+        float x = (1f - w) * 0.5f;
+        float y = (1f - h) * 0.5f;
+
+        return new Rect(
+            mirror ? 1f - x : x,
+            flipVertical ? 1f - y : y,
+            mirror ? -w : w,
+            flipVertical ? -h : h);
     }
 
     /// <summary>
@@ -335,8 +335,6 @@ public class WebcamPreview : MonoBehaviour
 
         // 초기 값 리셋
         _lastRotation = -999;
-        _lastVerticallyMirrored = !_tex.videoVerticallyMirrored;
-        _lastHorizontalMirrored = !_mirrorHorizontal;
     }
 
     /// <summary>
